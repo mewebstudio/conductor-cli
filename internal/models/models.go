@@ -76,9 +76,15 @@ func Claude() (list []Model, fromCache bool) {
 	files, _ := filepath.Glob(filepath.Join(paths.ClaudeDir(), "cache", "model-catalog", "*.json"))
 	var best struct {
 		at     int64
+		score  int // models carrying effort levels; breaks fetchedAt ties
 		models []Model
 	}
 	for _, f := range files {
+		// Claude Code writes a slim <id>.badges.json sidecar (ids and
+		// sections only) with the same fetchedAt as the full catalog.
+		if strings.HasSuffix(f, ".badges.json") {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -103,10 +109,11 @@ func Claude() (list []Model, fromCache bool) {
 				} `json:"config"`
 			} `json:"catalog"`
 		}
-		if json.Unmarshal(b, &doc) != nil || doc.FetchedAt <= best.at || len(doc.Catalog.Config.Models) == 0 {
+		if json.Unmarshal(b, &doc) != nil || doc.FetchedAt < best.at || len(doc.Catalog.Config.Models) == 0 {
 			continue
 		}
 		var ms []Model
+		score := 0
 		for _, m := range doc.Catalog.Config.Models {
 			eff := m.Runtime.EffortLevels
 			if len(eff) == 0 {
@@ -118,9 +125,17 @@ func Claude() (list []Model, fromCache bool) {
 			if label == "" {
 				label = m.ID
 			}
+			if len(eff) > 0 {
+				score++
+			}
 			ms = append(ms, Model{ID: m.ID, Label: label, Efforts: eff, Current: m.Section != "overflow"})
 		}
-		best.at, best.models = doc.FetchedAt, ms
+		// Equal fetchedAt: keep the catalog with more effort information,
+		// so file order never decides.
+		if doc.FetchedAt == best.at && score <= best.score {
+			continue
+		}
+		best.at, best.score, best.models = doc.FetchedAt, score, ms
 	}
 	if len(best.models) == 0 {
 		return claudeFallback, false
